@@ -5,7 +5,7 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
 import android.os.Bundle;
-import android.os.Handler;
+import android.view.Choreographer;
 import android.view.MotionEvent;
 import android.widget.*;
 import java.io.*;
@@ -13,63 +13,38 @@ import java.io.*;
 public class MainActivity extends Activity {
     static { System.loadLibrary("triplelink"); }
 
-    private native boolean load(String path);
-    private native void frame(Bitmap bitmap, int keys);
-    private native float bench(String path);
-    private final Handler handler = new Handler();
+    private native boolean start(String path);
+    private native void stop();
+    private native void pause(boolean value);
+    private native void keys(int player, int keys);
+    private native int draw(Bitmap bitmap, int player);
+
     private Bitmap bitmap;
     private ImageView screen;
-    private int keys;
-    private boolean running;
+    private Button view;
+    private int player, held, lastFrames;
+    private long since;
+    private boolean visible;
 
-    private long last, since;
-    private double due, cost;
-    private int count;
-
-    private final android.view.Choreographer.FrameCallback tick =
-            new android.view.Choreographer.FrameCallback() {
+    private final Choreographer.FrameCallback tick = new Choreographer.FrameCallback() {
         public void doFrame(long time) {
-            if (!running) return;
-            if (last != 0) {
-                due += (time - last) * 59.73 / 1e9;
-            } else {
+            if (!visible) return;
+            int frames = draw(bitmap, player);
+            screen.invalidate();
+            if (time - since >= 1e9) {
+                long fps = Math.round((frames - lastFrames) * 1e9 / (time - since));
+                view.setText("Player " + (player + 1) + " (" + Math.max(0, fps) + " fps) - tap to switch");
+                lastFrames = frames;
                 since = time;
-                count = 0;
-                cost = 0;
             }
-            last = time;
-            int n = 0;
-            while (due >= 0.5 && n < 2) {
-                long start = System.nanoTime();
-                frame(bitmap, keys);
-                cost += System.nanoTime() - start;
-                due -= 1;
-                count++;
-                n++;
-            }
-            if (due >= 0.5) due = 0;
-            if (n > 0) screen.invalidate();
-            if (time - since >= 5e9 && count > 0) {
-                Toast.makeText(MainActivity.this, String.format("%.0f fps, %.1f ms",
-                        count * 1e9 / (time - since), cost / count / 1e6),
-                        Toast.LENGTH_SHORT).show();
-                since = time;
-                count = 0;
-                cost = 0;
-            }
-            android.view.Choreographer.getInstance().postFrameCallback(this);
+            Choreographer.getInstance().postFrameCallback(this);
         }
     };
 
-    private final Runnable loop = () -> {
-        last = 0;
-        due = 0;
-        android.view.Choreographer.getInstance().removeFrameCallback(tick);
-        android.view.Choreographer.getInstance().postFrameCallback(tick);
-    };
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         bitmap = Bitmap.createBitmap(240, 160, Bitmap.Config.ARGB_8888);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -83,33 +58,19 @@ public class MainActivity extends Activity {
             startActivityForResult(i, 1);
         });
         root.addView(open);
-        Button test = new Button(this);
-        test.setText("3-game test");
-        test.setOnClickListener(v -> {
-            running = false;
-            android.view.Choreographer.getInstance().removeFrameCallback(tick);
-            keys = 0;
-            open.setEnabled(false);
-            test.setEnabled(false);
-            test.setText("Testing, please wait...");
-            String path = new File(getFilesDir(), "game.gba").getPath();
-            new Thread(() -> {
-                float ms = bench(path);
-                runOnUiThread(() -> {
-                    open.setEnabled(true);
-                    test.setEnabled(true);
-                    test.setText("3-game test");
-                    new android.app.AlertDialog.Builder(this)
-                            .setMessage(ms < 0 ? "Test failed. Open a game first."
-                                    : String.format("3 games: %.1f ms per frame", ms))
-                            .setPositiveButton("OK", null)
-                            .show();
-                    running = true;
-                    handler.post(loop);
-                });
-            }).start();
+
+        view = new Button(this);
+        view.setText("Player 1 - tap to switch");
+        view.setOnClickListener(v -> {
+            player = (player + 1) % 3;
+            held = 0;
+            keys(player, 0);
+            lastFrames = draw(bitmap, player);
+            since = System.nanoTime();
+            view.setText("Player " + (player + 1) + " - tap to switch");
         });
-        root.addView(test);
+        root.addView(view);
+
         screen = new ImageView(this);
         BitmapDrawable picture = new BitmapDrawable(getResources(), bitmap);
         picture.setFilterBitmap(false);
@@ -133,8 +94,9 @@ public class MainActivity extends Activity {
             b.setText(names[n]);
             b.setOnTouchListener((v, e) -> {
                 int a = e.getActionMasked();
-                if (a == MotionEvent.ACTION_DOWN) keys |= mask;
-                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) keys &= ~mask;
+                if (a == MotionEvent.ACTION_DOWN) held |= mask;
+                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) held &= ~mask;
+                keys(player, held);
                 return true;
             });
             line.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
@@ -145,6 +107,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         if (result != RESULT_OK || data == null) return;
+        stop();
         File file = new File(getFilesDir(), "game.gba");
         try (InputStream in = getContentResolver().openInputStream(data.getData());
              OutputStream out = new FileOutputStream(file)) {
@@ -155,7 +118,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Could not read file", Toast.LENGTH_LONG).show();
             return;
         }
-        if (!load(file.getPath())) {
+        if (!start(file.getPath())) {
             Toast.makeText(this, "Could not load game", Toast.LENGTH_LONG).show();
         }
     }
@@ -163,14 +126,24 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (!running) { running = true; handler.post(loop); }
+        visible = true;
+        pause(false);
+        Choreographer.getInstance().postFrameCallback(tick);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        running = false;
-        handler.removeCallbacks(loop);
-        keys = 0;
+        visible = false;
+        pause(true);
+        held = 0;
+        keys(player, 0);
+        Choreographer.getInstance().removeFrameCallback(tick);
+    }
+
+    @Override
+    protected void onDestroy() {
+        stop();
+        super.onDestroy();
     }
 }
