@@ -19,3 +19,11 @@ jobs:
         with:
           name: apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linkcode
+          path: |
+            app/src/main/cpp/mgba/src/gba/sio/lockstep.c
+            app/src/main/cpp/mgba/include/mgba/internal/gba/sio/lockstep.h
+            app/src/main/cpp/mgba/include/mgba/core/lockstep.h
+            app/src/main/cpp/mgba/src/platform/qt/MultiplayerController.cpp
