@@ -1,93 +1,244 @@
 #include <jni.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <string.h>
+#include <time.h>
 #include <android/bitmap.h>
 #include <mgba/core/core.h>
-#include <pthread.h>
-#include <stdlib.h>
-#include <time.h>
+#include <mgba/core/lockstep.h>
+#include <mgba/internal/gba/gba.h>
+#include <mgba/internal/gba/sio.h>
+#include <mgba/internal/gba/sio/lockstep.h>
 
-static struct mCore* core;
-static color_t video[256 * 224];
+#define N 3
+#define FRAME_NS 16742706LL
 
-JNIEXPORT jboolean JNICALL
-Java_com_example_triplelink_MainActivity_load(JNIEnv* env, jobject self, jstring path) {
-    const char* file = (*env)->GetStringUTFChars(env, path, 0);
-    if (core) { core->deinit(core); core = NULL; }
-    struct mCore* c = mCoreFind(file);
-    if (c && c->init(c)) {
-        mCoreInitConfig(c, NULL);
-        c->setVideoBuffer(c, video, 240);
-        if (mCoreLoadFile(c, file)) {
-            c->reset(c);
-            core = c;
-        } else {
-            c->deinit(c);
+struct Player {
+    struct mCore* core;
+    struct GBASIOLockstepNode node;
+    pthread_t thread;
+    pthread_cond_t cond;
+    int awake;
+    unsigned waitMask;
+    int32_t posted;
+    int keys;
+    int frames;
+    color_t video[256 * 224];
+    uint32_t front[240 * 160];
+};
+
+static struct Player pl[N];
+static struct GBASIOLockstep lockstep;
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t screenMutex = PTHREAD_MUTEX_INITIALIZER;
+static bool active, run, paused;
+
+static void doLock(struct mLockstep* l) { pthread_mutex_lock(&mutex); }
+static void doUnlock(struct mLockstep* l) { pthread_mutex_unlock(&mutex); }
+
+static void wake(struct Player* p) {
+    p->awake = 1;
+    pthread_cond_broadcast(&p->cond);
+}
+
+static bool doSignal(struct mLockstep* l, unsigned mask) {
+    pl[0].waitMask &= ~mask;
+    if (!pl[0].waitMask && pl[0].awake < 1) {
+        wake(&pl[0]);
+        return true;
+    }
+    return false;
+}
+
+static bool doWait(struct mLockstep* l, unsigned mask) {
+    pl[0].waitMask |= mask;
+    if (pl[0].awake > 0) {
+        pl[0].awake = 0;
+        return true;
+    }
+    return false;
+}
+
+static void doAdd(struct mLockstep* l, int id, int32_t cycles) {
+    if (id) {
+        pl[id].posted += cycles;
+        return;
+    }
+    for (int i = 1; i < l->attached; ++i) {
+        if (pl[i].node.d.p->mode > SIO_MULTI) continue;
+        pl[i].posted += cycles;
+        if (pl[i].awake < 1) pl[i].node.nextEvent += pl[i].posted;
+        wake(&pl[i]);
+    }
+}
+
+static int32_t doUse(struct mLockstep* l, int id, int32_t cycles) {
+    pl[id].posted -= cycles;
+    if (pl[id].posted <= 0) pl[id].awake = 0;
+    return pl[id].posted;
+}
+
+static int32_t doUnused(struct mLockstep* l, int id) {
+    return pl[id].posted;
+}
+
+static void doUnload(struct mLockstep* l, int id) {
+    if (id) {
+        pl[id].posted = 0;
+        pl[0].waitMask &= ~(1 << id);
+        if (!pl[0].waitMask && pl[0].awake < 1) wake(&pl[0]);
+    } else {
+        for (int i = 1; i < l->attached; ++i) {
+            pl[i].posted += lockstep.players[0]->eventDiff;
+            if (pl[i].awake < 1) {
+                pl[i].node.nextEvent += pl[i].posted;
+                wake(&pl[i]);
+            }
         }
     }
-    (*env)->ReleaseStringUTFChars(env, path, file);
-    return core != NULL;
 }
 
-JNIEXPORT void JNICALL
-Java_com_example_triplelink_MainActivity_frame(JNIEnv* env, jobject self, jobject bitmap, jint keys) {
-    if (!core) return;
-    core->setKeys(core, keys);
-    core->runFrame(core);
-    void* pixels;
-    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) < 0) return;
-    uint32_t* out = pixels;
-    for (int i = 0; i < 240 * 160; ++i) out[i] = video[i] | 0xFF000000;
-    AndroidBitmap_unlockPixels(env, bitmap);
-}
-static void* runOne(void* p) {
-    struct mCore* c = p;
-    c->runFrame(c);
+static void* runPlayer(void* arg) {
+    struct Player* p = arg;
+    int id = p - pl;
+    uint32_t seen = p->core->frameCounter(p->core);
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    long long next = t.tv_sec * 1000000000LL + t.tv_nsec;
+
+    while (true) {
+        pthread_mutex_lock(&mutex);
+        while (run && (paused || p->awake < 1)) pthread_cond_wait(&p->cond, &mutex);
+        bool go = run;
+        pthread_mutex_unlock(&mutex);
+        if (!go) break;
+
+        p->core->setKeys(p->core, __atomic_load_n(&p->keys, __ATOMIC_RELAXED));
+        p->core->runLoop(p->core);
+
+        uint32_t now = p->core->frameCounter(p->core);
+        if (now == seen) continue;
+        seen = now;
+
+        pthread_mutex_lock(&screenMutex);
+        for (int i = 0; i < 240 * 160; ++i) p->front[i] = p->video[i] | 0xFF000000;
+        p->frames++;
+        pthread_mutex_unlock(&screenMutex);
+
+        next += FRAME_NS;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        long long real = t.tv_sec * 1000000000LL + t.tv_nsec;
+        if (next < real - 50000000LL) next = real;
+
+        pthread_mutex_lock(&mutex);
+        bool needed = id && (pl[0].waitMask & (1 << id));
+        pthread_mutex_unlock(&mutex);
+        if (!needed && next > real) {
+            struct timespec until = { next / 1000000000LL, next % 1000000000LL };
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
+        }
+    }
     return NULL;
 }
 
-JNIEXPORT jfloat JNICALL
-Java_com_example_triplelink_MainActivity_bench(JNIEnv* env, jobject self, jstring path) {
-    if (!core) return -1;
-    void* state = malloc(core->stateSize(core));
-    if (!state || !core->saveState(core, state)) { free(state); return -1; }
+static void stopAll(void) {
+    if (active) {
+        pthread_mutex_lock(&mutex);
+        run = false;
+        for (int i = 0; i < N; ++i) pthread_cond_broadcast(&pl[i].cond);
+        pthread_mutex_unlock(&mutex);
+        for (int i = 0; i < N; ++i) pthread_join(pl[i].thread, NULL);
+        for (int i = N - 1; i >= 0; --i) {
+            struct GBA* gba = pl[i].core->board;
+            GBASIOSetDriver(&gba->sio, NULL, SIO_MULTI);
+            GBASIOSetDriver(&gba->sio, NULL, SIO_NORMAL_32);
+        }
+        active = false;
+    }
+    for (int i = 0; i < N; ++i) {
+        if (pl[i].core) pl[i].core->deinit(pl[i].core);
+        pl[i].core = NULL;
+    }
+}
 
+JNIEXPORT jboolean JNICALL
+Java_com_example_triplelink_MainActivity_start(JNIEnv* env, jobject self, jstring path) {
+    stopAll();
+    memset(pl, 0, sizeof(pl));
     const char* file = (*env)->GetStringUTFChars(env, path, 0);
-    struct mCore* c[3] = {0};
-    color_t* v[3] = {0};
     int ready = 0;
-    for (int i = 0; i < 3; ++i) {
-        c[i] = mCoreFind(file);
-        if (!c[i] || !c[i]->init(c[i])) { c[i] = NULL; break; }
-        mCoreInitConfig(c[i], NULL);
-        v[i] = malloc(256 * 224 * sizeof(color_t));
-        c[i]->setVideoBuffer(c[i], v[i], 240);
-        if (!mCoreLoadFile(c[i], file)) break;
-        c[i]->reset(c[i]);
-        if (!c[i]->loadState(c[i], state)) break;
-        c[i]->setKeys(c[i], 1);
+    for (int i = 0; i < N; ++i) {
+        struct mCore* c = mCoreFind(file);
+        if (!c || !c->init(c)) break;
+        pl[i].core = c;
+        pthread_cond_init(&pl[i].cond, NULL);
+        pl[i].awake = 1;
+        mCoreInitConfig(c, NULL);
+        c->setVideoBuffer(c, pl[i].video, 240);
+        if (c->platform(c) != mPLATFORM_GBA || !mCoreLoadFile(c, file)) break;
+        c->reset(c);
         ++ready;
     }
-
-    float result = -1;
-    if (ready == 3) {
-        struct timespec a, b;
-        clock_gettime(CLOCK_MONOTONIC, &a);
-        for (int f = 0; f < 1800; ++f) {
-            pthread_t t1, t2;
-            pthread_create(&t1, NULL, runOne, c[1]);
-            pthread_create(&t2, NULL, runOne, c[2]);
-            c[0]->runFrame(c[0]);
-            pthread_join(t1, NULL);
-            pthread_join(t2, NULL);
-        }
-        clock_gettime(CLOCK_MONOTONIC, &b);
-        result = ((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) / 1800;
-    }
-
-    for (int i = 0; i < 3; ++i) {
-        if (c[i]) c[i]->deinit(c[i]);
-        free(v[i]);
-    }
-    free(state);
     (*env)->ReleaseStringUTFChars(env, path, file);
-    return result;
+    if (ready < N) {
+        stopAll();
+        return false;
+    }
+
+    mLockstepInit(&lockstep.d);
+    GBASIOLockstepInit(&lockstep);
+    lockstep.d.lock = doLock;
+    lockstep.d.unlock = doUnlock;
+    lockstep.d.signal = doSignal;
+    lockstep.d.wait = doWait;
+    lockstep.d.addCycles = doAdd;
+    lockstep.d.useCycles = doUse;
+    lockstep.d.unusedCycles = doUnused;
+    lockstep.d.unload = doUnload;
+
+    for (int i = 0; i < N; ++i) {
+        struct GBA* gba = pl[i].core->board;
+        GBASIOLockstepNodeCreate(&pl[i].node);
+        GBASIOLockstepAttachNode(&lockstep, &pl[i].node);
+        GBASIOSetDriver(&gba->sio, &pl[i].node.d, SIO_MULTI);
+        GBASIOSetDriver(&gba->sio, &pl[i].node.d, SIO_NORMAL_32);
+    }
+
+    run = true;
+    paused = false;
+    for (int i = 0; i < N; ++i) pthread_create(&pl[i].thread, NULL, runPlayer, &pl[i]);
+    active = true;
+    return true;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_triplelink_MainActivity_stop(JNIEnv* env, jobject self) {
+    stopAll();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_triplelink_MainActivity_pause(JNIEnv* env, jobject self, jboolean value) {
+    pthread_mutex_lock(&mutex);
+    paused = value;
+    for (int i = 0; active && i < N; ++i) pthread_cond_broadcast(&pl[i].cond);
+    pthread_mutex_unlock(&mutex);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_triplelink_MainActivity_keys(JNIEnv* env, jobject self, jint player, jint keys) {
+    for (int i = 0; i < N; ++i) {
+        __atomic_store_n(&pl[i].keys, i == player ? keys : 0, __ATOMIC_RELAXED);
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_triplelink_MainActivity_draw(JNIEnv* env, jobject self, jobject bitmap, jint player) {
+    void* pixels;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) < 0) return 0;
+    pthread_mutex_lock(&screenMutex);
+    memcpy(pixels, pl[player].front, sizeof(pl[player].front));
+    int frames = pl[player].frames;
+    pthread_mutex_unlock(&screenMutex);
+    AndroidBitmap_unlockPixels(env, bitmap);
+    return frames;
 }
