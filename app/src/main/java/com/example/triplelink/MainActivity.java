@@ -22,15 +22,18 @@ public class MainActivity extends Activity {
     private int keys;
     private boolean running;
 
+    private double next;
+
     private final Runnable loop = new Runnable() {
         public void run() {
-            long start = System.currentTimeMillis();
             frame(bitmap, keys);
             screen.invalidate();
-            handler.postDelayed(this, Math.max(1, 16 - (System.currentTimeMillis() - start)));
+            long now = android.os.SystemClock.uptimeMillis();
+            next += 1000.0 / 59.73;
+            if (next < now) next = now;
+            handler.postAtTime(this, (long) next);
         }
     };
-
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
