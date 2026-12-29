@@ -1,6 +1,9 @@
 #include <jni.h>
 #include <android/bitmap.h>
 #include <mgba/core/core.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <time.h>
 
 static struct mCore* core;
 static color_t video[256 * 224];
