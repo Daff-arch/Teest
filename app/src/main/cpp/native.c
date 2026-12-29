@@ -226,9 +226,8 @@ Java_com_example_triplelink_MainActivity_pause(JNIEnv* env, jobject self, jboole
 
 JNIEXPORT void JNICALL
 Java_com_example_triplelink_MainActivity_keys(JNIEnv* env, jobject self, jint player, jint keys) {
-    for (int i = 0; i < N; ++i) {
-        __atomic_store_n(&pl[i].keys, i == player ? keys : 0, __ATOMIC_RELAXED);
-    }
+    if (player < 0 || player >= N) return;
+    __atomic_store_n(&pl[player].keys, keys, __ATOMIC_RELAXED);
 }
 
 JNIEXPORT jint JNICALL
