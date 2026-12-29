@@ -15,7 +15,7 @@ public class MainActivity extends Activity {
 
     private native boolean load(String path);
     private native void frame(Bitmap bitmap, int keys);
-
+    private native float bench(String path);
     private final Handler handler = new Handler();
     private Bitmap bitmap;
     private ImageView screen;
