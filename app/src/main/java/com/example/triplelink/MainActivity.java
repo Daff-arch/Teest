@@ -83,7 +83,33 @@ public class MainActivity extends Activity {
             startActivityForResult(i, 1);
         });
         root.addView(open);
-
+        Button test = new Button(this);
+        test.setText("3-game test");
+        test.setOnClickListener(v -> {
+            running = false;
+            android.view.Choreographer.getInstance().removeFrameCallback(tick);
+            keys = 0;
+            open.setEnabled(false);
+            test.setEnabled(false);
+            test.setText("Testing, please wait...");
+            String path = new File(getFilesDir(), "game.gba").getPath();
+            new Thread(() -> {
+                float ms = bench(path);
+                runOnUiThread(() -> {
+                    open.setEnabled(true);
+                    test.setEnabled(true);
+                    test.setText("3-game test");
+                    new android.app.AlertDialog.Builder(this)
+                            .setMessage(ms < 0 ? "Test failed. Open a game first."
+                                    : String.format("3 games: %.1f ms per frame", ms))
+                            .setPositiveButton("OK", null)
+                            .show();
+                    running = true;
+                    handler.post(loop);
+                });
+            }).start();
+        });
+        root.addView(test);
         screen = new ImageView(this);
         BitmapDrawable picture = new BitmapDrawable(getResources(), bitmap);
         picture.setFilterBitmap(false);
