@@ -22,17 +22,50 @@ public class MainActivity extends Activity {
     private int keys;
     private boolean running;
 
-    private double next;
+    private long last, since;
+    private double due, cost;
+    private int count;
 
-    private final Runnable loop = new Runnable() {
-        public void run() {
-            frame(bitmap, keys);
-            screen.invalidate();
-            long now = android.os.SystemClock.uptimeMillis();
-            next += 1000.0 / 59.73;
-            if (next < now) next = now;
-            handler.postAtTime(this, (long) next);
+    private final android.view.Choreographer.FrameCallback tick =
+            new android.view.Choreographer.FrameCallback() {
+        public void doFrame(long time) {
+            if (!running) return;
+            if (last != 0) {
+                due += (time - last) * 59.73 / 1e9;
+            } else {
+                since = time;
+                count = 0;
+                cost = 0;
+            }
+            last = time;
+            int n = 0;
+            while (due >= 0.5 && n < 2) {
+                long start = System.nanoTime();
+                frame(bitmap, keys);
+                cost += System.nanoTime() - start;
+                due -= 1;
+                count++;
+                n++;
+            }
+            if (due >= 0.5) due = 0;
+            if (n > 0) screen.invalidate();
+            if (time - since >= 5e9 && count > 0) {
+                Toast.makeText(MainActivity.this, String.format("%.0f fps, %.1f ms",
+                        count * 1e9 / (time - since), cost / count / 1e6),
+                        Toast.LENGTH_SHORT).show();
+                since = time;
+                count = 0;
+                cost = 0;
+            }
+            android.view.Choreographer.getInstance().postFrameCallback(this);
         }
+    };
+
+    private final Runnable loop = () -> {
+        last = 0;
+        due = 0;
+        android.view.Choreographer.getInstance().removeFrameCallback(tick);
+        android.view.Choreographer.getInstance().postFrameCallback(tick);
     };
     @Override
     protected void onCreate(Bundle state) {
