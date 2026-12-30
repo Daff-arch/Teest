@@ -9,11 +9,14 @@
 #include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/sio.h>
 #include <mgba/internal/gba/sio/lockstep.h>
+#include <mgba/core/blip_buf.h>
 
 #define N 3
 #define FRAME_NS 16742706LL
 
 struct Player {
+    int16_t ring[8192 * 2];
+    unsigned head, tail;
     struct mCore* core;
     struct GBASIOLockstepNode node;
     pthread_t thread;
@@ -123,6 +126,18 @@ static void* runPlayer(void* arg) {
         pthread_mutex_lock(&screenMutex);
         for (int i = 0; i < 240 * 160; ++i) p->front[i] = p->video[i] | 0xFF000000;
         p->frames++;
+        blip_t* left = p->core->getAudioChannel(p->core, 0);
+        blip_t* right = p->core->getAudioChannel(p->core, 1);
+        short sound[2048 * 2];
+        int count = blip_samples_avail(left);
+        if (count > 2048) count = 2048;
+        blip_read_samples(left, sound, count, 1);
+        blip_read_samples(right, sound + 1, count, 1);
+        for (int i = 0; i < count; ++i) {
+            unsigned at = p->head++ % 8192;
+            p->ring[at * 2] = sound[i * 2];
+            p->ring[at * 2 + 1] = sound[i * 2 + 1];
+        }
         pthread_mutex_unlock(&screenMutex);
 
         next += FRAME_NS;
@@ -175,8 +190,11 @@ Java_com_example_triplelink_MainActivity_start(JNIEnv* env, jobject self, jstrin
         pl[i].awake = 1;
         mCoreInitConfig(c, NULL);
         c->setVideoBuffer(c, pl[i].video, 240);
+        c->setAudioBufferSize(c, 2048);
         if (c->platform(c) != mPLATFORM_GBA || !mCoreLoadFile(c, file)) break;
         c->reset(c);
+        blip_set_rates(c->getAudioChannel(c, 0), c->frequency(c), 32768);
+        blip_set_rates(c->getAudioChannel(c, 1), c->frequency(c), 32768);
         ++ready;
     }
     (*env)->ReleaseStringUTFChars(env, path, file);
@@ -240,4 +258,22 @@ Java_com_example_triplelink_MainActivity_draw(JNIEnv* env, jobject self, jobject
     pthread_mutex_unlock(&screenMutex);
     AndroidBitmap_unlockPixels(env, bitmap);
     return frames;
+}
+JNIEXPORT jint JNICALL
+Java_com_example_triplelink_MainActivity_audio(JNIEnv* env, jobject self, jint player, jshortArray out) {
+    static const int MAX = 1024;
+    jshort data[1024 * 2];
+    struct Player* p = &pl[player];
+    pthread_mutex_lock(&screenMutex);
+    if (p->head - p->tail > 4096) p->tail = p->head - 1024;
+    int count = p->head - p->tail;
+    if (count > MAX) count = MAX;
+    for (int i = 0; i < count; ++i) {
+        unsigned at = p->tail++ % 8192;
+        data[i * 2] = p->ring[at * 2];
+        data[i * 2 + 1] = p->ring[at * 2 + 1];
+    }
+    pthread_mutex_unlock(&screenMutex);
+    (*env)->SetShortArrayRegion(env, out, 0, count * 2, data);
+    return count * 2;
 }
