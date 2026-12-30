@@ -121,7 +121,8 @@ public class MainActivity extends Activity {
 
     private void menu() {
         press(0);
-        String[] items = {"Open game", "Host", "Join", "Switch player"};
+        String[] items = {"Open game", "Host", "Join", "Switch player",
+                "Adjust buttons", "Screen filter", "Reset buttons"};
         new AlertDialog.Builder(this).setItems(items, (d, which) -> {
             if (which == 0) {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -132,28 +133,67 @@ public class MainActivity extends Activity {
                 host();
             } else if (which == 2) {
                 askAddress();
-            } else if (!joined) {
+            } else if (which == 3 && !joined) {
                 player = (player + 1) % 3;
                 pad.label = "MENU - P" + (player + 1);
                 pad.invalidate();
+            } else if (which == 4) {
+                pad.editing = true;
+                pad.invalidate();
+            } else if (which == 5) {
+                chooseFilter();
+            } else if (which == 6) {
+                pad.reset();
             }
         }).show();
     }
 
+    private void chooseFilter() {
+        String[] names = {"Sharp", "Smooth", "LCD grid", "Scanlines", "GBA colors"};
+        new AlertDialog.Builder(this).setItems(names, (d, which) -> {
+            getPreferences(MODE_PRIVATE).edit().putInt("filter", which).apply();
+            applyFilter();
+            pad.invalidate();
+        }).show();
+    }
+
+    private void applyFilter() {
+        int filter = getPreferences(MODE_PRIVATE).getInt("filter", 0);
+        BitmapDrawable picture = (BitmapDrawable) screen.getDrawable();
+        picture.setFilterBitmap(filter == 1);
+        picture.setColorFilter(filter != 4 ? null : new ColorMatrixColorFilter(new float[]{
+                0.82f, 0.18f, 0, 0, 0,
+                0.12f, 0.76f, 0.12f, 0, 0,
+                0, 0.18f, 0.82f, 0, 0,
+                0, 0, 0, 1, 0}));
+        screen.invalidate();
+    }
+
     private class Pad extends View {
         String label = "MENU - P1";
+        boolean editing;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private float u, w, h, shoulder;
+        private final String[] names = {"", "A", "B", "L", "R", "SELECT", "START"};
+        private final float[] halfW = {1.9f, 0.95f, 0.95f, 1.2f, 1.2f, 0.9f, 0.9f};
+        private final float[] halfH = {1.9f, 0.95f, 0.95f, 0.55f, 0.55f, 0.4f, 0.4f};
+        private final int[] bits = {0, 0, 1, 9, 8, 2, 3};
+        private final float[] x = new float[7], y = new float[7], size = new float[7];
+        private float u, w, h;
+        private int picked = 1;
+        private boolean dragging;
 
-        Pad(Context context) { super(context); }
+        Pad(Context context) {
+            super(context);
+            applyFilter();
+        }
 
         @Override
         protected void onSizeChanged(int width, int height, int oldW, int oldH) {
             w = width;
             h = height;
             u = Math.min(w, h) / 10;
+            load();
             boolean tall = h > w;
-            shoulder = tall ? h - 6.8f * u : 1.5f * u;
             screen.post(() -> {
                 screen.setPadding(0, tall ? (int) (1.4f * u) : 0, 0, 0);
                 screen.setScaleType(tall ? ImageView.ScaleType.FIT_START
@@ -161,64 +201,160 @@ public class MainActivity extends Activity {
             });
         }
 
-        private void circle(Canvas c, float x, float y, float r, String text) {
-            paint.setColor(0x55FFFFFF);
-            c.drawCircle(x, y, r, paint);
-            write(c, x, y, text);
+        private String key(String name, int i) {
+            return (h > w ? "p" : "l") + name + i;
         }
 
-        private void box(Canvas c, float x, float y, float halfW, float halfH, String text) {
-            paint.setColor(0x55FFFFFF);
-            c.drawRoundRect(x - halfW, y - halfH, x + halfW, y + halfH, halfH, halfH, paint);
-            write(c, x, y, text);
+        private void load() {
+            float shoulder = h > w ? h - 6.8f * u : 1.5f * u;
+            float[] dx = {2.3f * u, w - 1.3f * u, w - 3.2f * u, 1.4f * u, w - 1.4f * u,
+                    w / 2 - 1.1f * u, w / 2 + 1.1f * u};
+            float[] dy = {h - 3.6f * u, h - 4.2f * u, h - 3 * u, shoulder, shoulder,
+                    h - 0.8f * u, h - 0.8f * u};
+            android.content.SharedPreferences p = getPreferences(MODE_PRIVATE);
+            for (int i = 0; i < 7; i++) {
+                x[i] = p.getFloat(key("x", i), dx[i] / w) * w;
+                y[i] = p.getFloat(key("y", i), dy[i] / h) * h;
+                size[i] = p.getFloat(key("s", i), 1);
+            }
         }
 
-        private void write(Canvas c, float x, float y, String text) {
+        private void save() {
+            getPreferences(MODE_PRIVATE).edit()
+                    .putFloat(key("x", picked), x[picked] / w)
+                    .putFloat(key("y", picked), y[picked] / h)
+                    .putFloat(key("s", picked), size[picked]).apply();
+        }
+
+        void reset() {
+            android.content.SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
+            for (int i = 0; i < 7; i++) {
+                e.remove(key("x", i)).remove(key("y", i)).remove(key("s", i));
+            }
+            e.apply();
+            load();
+            invalidate();
+        }
+
+        private void write(Canvas c, float cx, float cy, String text) {
             paint.setColor(0xDDFFFFFF);
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTextSize(0.4f * u);
-            c.drawText(text, x, y + 0.14f * u, paint);
+            c.drawText(text, cx, cy + 0.14f * u, paint);
+        }
+
+        private void box(Canvas c, float cx, float cy, float bw, float bh, String text) {
+            paint.setColor(0x55FFFFFF);
+            c.drawRoundRect(cx - bw, cy - bh, cx + bw, cy + bh, bh, bh, paint);
+            write(c, cx, cy, text);
+        }
+
+        private void overlay(Canvas c) {
+            int filter = getPreferences(MODE_PRIVATE).getInt("filter", 0);
+            if (filter != 2 && filter != 3) return;
+            boolean tall = h > w;
+            int gap = tall ? (int) (1.4f * u) : 0;
+            float s = Math.min(w / 240, (h - gap) / 160);
+            float left = tall ? 0 : (w - 240 * s) / 2;
+            float top = tall ? gap : (h - 160 * s) / 2;
+            paint.setColor(0x66000000);
+            paint.setStrokeWidth(s * (filter == 2 ? 0.2f : 0.4f));
+            for (int i = 0; i < 160; i++) {
+                c.drawLine(left, top + i * s, left + 240 * s, top + i * s, paint);
+            }
+            for (int i = 0; filter == 2 && i < 240; i++) {
+                c.drawLine(left + i * s, top, left + i * s, top + 160 * s, paint);
+            }
         }
 
         @Override
         protected void onDraw(Canvas c) {
-            float x = 2.3f * u, y = h - 3.6f * u;
-            paint.setColor(0x55FFFFFF);
-            c.drawRect(x - 0.65f * u, y - 1.9f * u, x + 0.65f * u, y + 1.9f * u, paint);
-            c.drawRect(x - 1.9f * u, y - 0.65f * u, x - 0.65f * u, y + 0.65f * u, paint);
-            c.drawRect(x + 0.65f * u, y - 0.65f * u, x + 1.9f * u, y + 0.65f * u, paint);
-            circle(c, w - 1.3f * u, h - 4.2f * u, 0.95f * u, "A");
-            circle(c, w - 3.2f * u, h - 3.0f * u, 0.95f * u, "B");
-            box(c, 1.4f * u, shoulder, 1.2f * u, 0.55f * u, "L");
-            box(c, w - 1.4f * u, shoulder, 1.2f * u, 0.55f * u, "R");
-            box(c, w / 2 - 1.1f * u, h - 0.8f * u, 0.9f * u, 0.4f * u, "SELECT");
-            box(c, w / 2 + 1.1f * u, h - 0.8f * u, 0.9f * u, 0.4f * u, "START");
-            box(c, w / 2, 0.7f * u, 1.6f * u, 0.45f * u, label);
+            overlay(c);
+            for (int i = 0; i < 7; i++) {
+                float bw = halfW[i] * size[i] * u, bh = halfH[i] * size[i] * u;
+                if (i == 0) {
+                    paint.setColor(0x55FFFFFF);
+                    float t = bw / 3;
+                    c.drawRect(x[0] - t, y[0] - bh, x[0] + t, y[0] + bh, paint);
+                    c.drawRect(x[0] - bw, y[0] - t, x[0] - t, y[0] + t, paint);
+                    c.drawRect(x[0] + t, y[0] - t, x[0] + bw, y[0] + t, paint);
+                } else {
+                    box(c, x[i], y[i], bw, bh, names[i]);
+                }
+                if (editing && i == picked) {
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(0.1f * u);
+                    paint.setColor(Color.YELLOW);
+                    c.drawRect(x[i] - bw, y[i] - bh, x[i] + bw, y[i] + bh, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                }
+            }
+            box(c, w / 2, 0.7f * u, 1.6f * u, 0.45f * u, editing ? "DONE" : label);
+            if (editing) {
+                box(c, w / 2 - u, 1.9f * u, 0.8f * u, 0.5f * u, "-");
+                box(c, w / 2 + u, 1.9f * u, 0.8f * u, 0.5f * u, "+");
+            }
         }
 
-        private boolean in(float x, float y, float cx, float cy, float halfW, float halfH) {
-            return Math.abs(x - cx) < halfW && Math.abs(y - cy) < halfH;
+        private boolean in(float px, float py, float cx, float cy, float bw, float bh) {
+            return Math.abs(px - cx) < bw && Math.abs(py - cy) < bh;
         }
 
-        private int hit(float x, float y) {
+        private boolean on(int i, float px, float py) {
+            return in(px, py, x[i], y[i], (halfW[i] * size[i] + 0.2f) * u,
+                    (halfH[i] * size[i] + 0.2f) * u);
+        }
+
+        private int hit(float px, float py) {
             int mask = 0;
-            float dx = x - 2.3f * u, dy = y - (h - 3.6f * u);
+            float dx = px - x[0], dy = py - y[0];
             float far = (float) Math.hypot(dx, dy);
-            if (far < 2.4f * u && far > 0.3f * u) {
+            if (far < 2.4f * size[0] * u && far > 0.3f * size[0] * u) {
                 if (Math.abs(dx) > 0.4f * Math.abs(dy)) mask |= dx > 0 ? 1 << 4 : 1 << 5;
                 if (Math.abs(dy) > 0.4f * Math.abs(dx)) mask |= dy > 0 ? 1 << 7 : 1 << 6;
             }
-            if (Math.hypot(x - (w - 1.3f * u), y - (h - 4.2f * u)) < 1.2f * u) mask |= 1;
-            if (Math.hypot(x - (w - 3.2f * u), y - (h - 3.0f * u)) < 1.2f * u) mask |= 2;
-            if (in(x, y, 1.4f * u, shoulder, 1.4f * u, 0.8f * u)) mask |= 1 << 9;
-            if (in(x, y, w - 1.4f * u, shoulder, 1.4f * u, 0.8f * u)) mask |= 1 << 8;
-            if (in(x, y, w / 2 - 1.1f * u, h - 0.8f * u, u, 0.6f * u)) mask |= 1 << 2;
-            if (in(x, y, w / 2 + 1.1f * u, h - 0.8f * u, u, 0.6f * u)) mask |= 1 << 3;
+            for (int i = 1; i < 7; i++) {
+                if (on(i, px, py)) mask |= 1 << bits[i];
+            }
             return mask;
+        }
+
+        private void edit(MotionEvent e) {
+            float px = e.getX(), py = e.getY();
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                dragging = false;
+                if (in(px, py, w / 2, 0.7f * u, 1.6f * u, 0.6f * u)) {
+                    editing = false;
+                } else if (in(px, py, w / 2 - u, 1.9f * u, u, 0.6f * u)) {
+                    size[picked] = Math.max(0.5f, size[picked] - 0.1f);
+                    save();
+                } else if (in(px, py, w / 2 + u, 1.9f * u, u, 0.6f * u)) {
+                    size[picked] = Math.min(2, size[picked] + 0.1f);
+                    save();
+                } else {
+                    for (int i = 0; i < 7; i++) {
+                        if (on(i, px, py)) {
+                            picked = i;
+                            dragging = true;
+                        }
+                    }
+                }
+            } else if (action == MotionEvent.ACTION_MOVE && dragging) {
+                x[picked] = Math.max(0, Math.min(w, px));
+                y[picked] = Math.max(0, Math.min(h, py));
+            } else if (action == MotionEvent.ACTION_UP && dragging) {
+                save();
+            }
+            invalidate();
         }
 
         @Override
         public boolean onTouchEvent(MotionEvent e) {
+            if (editing) {
+                edit(e);
+                return true;
+            }
             int action = e.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN
                     && in(e.getX(), e.getY(), w / 2, 0.7f * u, 1.6f * u, 0.7f * u)) {
@@ -235,7 +371,6 @@ public class MainActivity extends Activity {
             return true;
         }
     }
-
     private void say(String text) {
         runOnUiThread(() -> Toast.makeText(this, text, Toast.LENGTH_LONG).show());
     }
