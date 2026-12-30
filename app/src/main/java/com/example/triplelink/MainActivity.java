@@ -121,7 +121,7 @@ public class MainActivity extends Activity {
 
     private void menu() {
         press(0);
-        String[] items = {"Open game", "Host", "Join", "Switch player",
+        String[] items = {"Open game", "Host", "Join",
                 "Adjust buttons", "Screen filter", "Reset buttons"};
         new AlertDialog.Builder(this).setItems(items, (d, which) -> {
             if (which == 0) {
@@ -133,16 +133,12 @@ public class MainActivity extends Activity {
                 host();
             } else if (which == 2) {
                 askAddress();
-            } else if (which == 3 && !joined) {
-                player = (player + 1) % 3;
-                pad.label = "MENU - P" + (player + 1);
-                pad.invalidate();
-            } else if (which == 4) {
+            } else if (which == 3) {
                 pad.editing = true;
                 pad.invalidate();
-            } else if (which == 5) {
+            } else if (which == 4) {
                 chooseFilter();
-            } else if (which == 6) {
+            } else if (which == 5) {
                 pad.reset();
             }
         }).show();
