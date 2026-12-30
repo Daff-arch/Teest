@@ -22,6 +22,7 @@ public class MainActivity extends Activity {
 
     private native boolean start(String path);
     private native void stop();
+    private native void setPlayers(int count);
     private native void pause(boolean value);
     private native void keys(int player, int keys);
     private native int draw(Bitmap bitmap, int player);
@@ -122,7 +123,7 @@ public class MainActivity extends Activity {
     private void menu() {
         press(0);
         String[] items = {"Open game", "Host", "Join",
-                "Adjust buttons", "Screen filter", "Reset buttons"};
+                "Adjust buttons", "Screen filter", "Reset buttons", "Players"};
         new AlertDialog.Builder(this).setItems(items, (d, which) -> {
             if (which == 0) {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -140,10 +141,20 @@ public class MainActivity extends Activity {
                 chooseFilter();
             } else if (which == 5) {
                 pad.reset();
-            }
+            } else if (which == 6) {
+                choosePlayers();
         }).show();
     }
 
+    private void choosePlayers() {
+        if (loaded || joined) {
+            say("Close and reopen the app first");
+            return;
+        }
+        new AlertDialog.Builder(this).setItems(new String[]{"2 players", "3 players"}, (d, which) ->
+                getPreferences(MODE_PRIVATE).edit().putInt("players", which + 2).apply()).show();
+    }
+    
     private void chooseFilter() {
         String[] names = {"Sharp", "Smooth", "LCD grid", "Scanlines", "GBA colors"};
         new AlertDialog.Builder(this).setItems(names, (d, which) -> {
@@ -404,7 +415,8 @@ public class MainActivity extends Activity {
             while (!server.isClosed()) {
                 try {
                     Socket s = server.accept();
-                    int slot = clients[1] == null ? 1 : clients[2] == null ? 2 : 0;
+                    boolean three = getPreferences(MODE_PRIVATE).getInt("players", 3) == 3;
+                    int slot = clients[1] == null ? 1 : three && clients[2] == null ? 2 : 0;
                     if (slot == 0) {
                         s.close();
                         continue;
@@ -612,6 +624,7 @@ public class MainActivity extends Activity {
             say("Could not read file");
             return;
         }
+        setPlayers(getPreferences(MODE_PRIVATE).getInt("players", 3));
         loaded = start(file.getPath());
         if (!loaded) say("Could not load game");
     }
