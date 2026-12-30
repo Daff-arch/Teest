@@ -143,9 +143,10 @@ public class MainActivity extends Activity {
                 pad.reset();
             } else if (which == 6) {
                 choosePlayers();
+            }
         }).show();
     }
-
+   
     private void choosePlayers() {
         if (loaded || joined) {
             say("Close and reopen the app first");
