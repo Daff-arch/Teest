@@ -10,6 +10,9 @@
 #include <mgba/internal/gba/sio.h>
 #include <mgba/internal/gba/sio/lockstep.h>
 #include <mgba/core/blip_buf.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <mgba-util/vfs.h>
 
 #define N 3
 #define FRAME_NS 16742706LL
@@ -192,6 +195,12 @@ Java_com_example_triplelink_MainActivity_start(JNIEnv* env, jobject self, jstrin
         c->setVideoBuffer(c, pl[i].video, 240);
         c->setAudioBufferSize(c, 2048);
         if (c->platform(c) != mPLATFORM_GBA || !mCoreLoadFile(c, file)) break;
+        char code[32] = {0};
+        c->getGameCode(c, code);
+        char save[512];
+        snprintf(save, sizeof(save), "%s.%s.p%d.sav", file, code, i + 1);
+        struct VFile* vf = VFileOpen(save, O_CREAT | O_RDWR);
+        if (vf) c->loadSave(c, vf);
         c->reset(c);
         blip_set_rates(c->getAudioChannel(c, 0), c->frequency(c), 32768);
         blip_set_rates(c->getAudioChannel(c, 1), c->frequency(c), 32768);
