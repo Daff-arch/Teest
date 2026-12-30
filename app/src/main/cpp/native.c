@@ -14,7 +14,7 @@
 #include <stdio.h>
 #include <mgba-util/vfs.h>
 
-#define N 3
+static int N = 3;
 #define FRAME_NS 16742706LL
 
 struct Player {
@@ -33,7 +33,7 @@ struct Player {
     uint32_t front[240 * 160];
 };
 
-static struct Player pl[N];
+static struct Player pl[3];
 static struct GBASIOLockstep lockstep;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t screenMutex = PTHREAD_MUTEX_INITIALIZER;
@@ -285,4 +285,9 @@ Java_com_example_triplelink_MainActivity_audio(JNIEnv* env, jobject self, jint p
     pthread_mutex_unlock(&screenMutex);
     (*env)->SetShortArrayRegion(env, out, 0, count * 2, data);
     return count * 2;
+}
+JNIEXPORT void JNICALL
+Java_com_example_triplelink_MainActivity_setPlayers(JNIEnv* env, jobject self, jint count) {
+    stopAll();
+    N = count == 2 ? 2 : 3;
 }
