@@ -132,7 +132,7 @@ public class MainActivity extends Activity {
             } else if (which == 1) {
                 host();
             } else if (which == 2) {
-                askAddress();
+                find();
             } else if (which == 3) {
                 pad.editing = true;
                 pad.invalidate();
@@ -399,6 +399,7 @@ public class MainActivity extends Activity {
             say("Could not host");
             return;
         }
+        new Thread(this::answer).start();
         new Thread(() -> {
             while (!server.isClosed()) {
                 try {
@@ -479,12 +480,63 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static final int FIND_PORT = 5556;
+    private DatagramSocket beacon;
+
     private void askAddress() {
         EditText input = new EditText(this);
         input.setHint("192.168.x.x");
+        input.setText(getPreferences(MODE_PRIVATE).getString("host", ""));
         new AlertDialog.Builder(this).setTitle("Host address").setView(input)
                 .setPositiveButton("Join", (d, w) -> join(input.getText().toString().trim()))
                 .show();
+    }
+
+    private void find() {
+        if (loaded || joined) {
+            say("Close and reopen the app, then tap Join");
+            return;
+        }
+        say("Looking for host...");
+        new Thread(() -> {
+            try (DatagramSocket s = new DatagramSocket()) {
+                s.setBroadcast(true);
+                s.setSoTimeout(2000);
+                List<InetAddress> targets = new ArrayList<>();
+                targets.add(InetAddress.getByName("255.255.255.255"));
+                for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                    for (InterfaceAddress a : n.getInterfaceAddresses()) {
+                        if (a.getBroadcast() != null) targets.add(a.getBroadcast());
+                    }
+                }
+                byte[] ask = "FIND_TRIPLELINK".getBytes();
+                for (InetAddress target : targets) {
+                    try {
+                        s.send(new DatagramPacket(ask, ask.length, target, FIND_PORT));
+                    } catch (IOException ignored) { }
+                }
+                DatagramPacket reply = new DatagramPacket(new byte[64], 64);
+                s.receive(reply);
+                String address = reply.getAddress().getHostAddress();
+                runOnUiThread(() -> join(address));
+            } catch (IOException e) {
+                runOnUiThread(this::askAddress);
+            }
+        }).start();
+    }
+
+    private void answer() {
+        try {
+            beacon = new DatagramSocket(FIND_PORT);
+            byte[] here = "TRIPLELINK".getBytes();
+            while (true) {
+                DatagramPacket ask = new DatagramPacket(new byte[64], 64);
+                beacon.receive(ask);
+                if (new String(ask.getData(), 0, ask.getLength()).equals("FIND_TRIPLELINK")) {
+                    beacon.send(new DatagramPacket(here, here.length, ask.getSocketAddress()));
+                }
+            }
+        } catch (IOException ignored) { }
     }
 
     private void join(String address) {
@@ -496,6 +548,7 @@ public class MainActivity extends Activity {
             try {
                 link = new Socket();
                 link.connect(new InetSocketAddress(address, PORT), 5000);
+                getPreferences(MODE_PRIVATE).edit().putString("host", address).apply();
                 link.setTcpNoDelay(true);
                 DataInputStream in = new DataInputStream(
                         new BufferedInputStream(link.getInputStream(), 65536));
@@ -583,6 +636,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         alive = false;
+        if (beacon != null) beacon.close();
         try {
             if (server != null) server.close();
             if (link != null) link.close();
